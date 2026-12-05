@@ -34,3 +34,7 @@ Tahoma, Impact, Common Controls 6, and WinHTTP are part of Windows. This program
 ## Style
 
 The visual style is an original imitation of late-1990s game menu colours and bevels. No artwork, fonts, sounds, or other assets from any game are included, and the project is not affiliated with any game publisher.
+
+## Skip beep
+
+The optional cut beep is a tone synthesized to match the skip notification in [SponsorBlock](https://github.com/ajayyy/SponsorBlock) (`public/icons/beep.oga`, GNU GPL v3). The original file is not included or redistributed. Playback level matches SponsorBlock's `audioNotificationOnSkip` setting (10% of the programme volume).

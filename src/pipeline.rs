@@ -327,8 +327,16 @@ pub fn apply_cuts(
     let orig = paths.original(show, ep);
     let out = paths.cleaned(show, ep);
     let t = target(s, ep);
-    let args = ffargs::cut_args(&orig, &out, &cuts, ep.record.duration, t.kbps, t.mono);
-    let kept = ep.record.duration - cuts.iter().map(|c| c.end - c.start).sum::<f64>();
+    let args = ffargs::cut_args(
+        &orig,
+        &out,
+        &cuts,
+        ep.record.duration,
+        t.kbps,
+        t.mono,
+        s.beep_on_cut,
+    );
+    let kept = ffargs::output_duration(&cuts, ep.record.duration, s.beep_on_cut);
     if let Err(e) = ffmpeg_watch(env, &s.ffmpeg, &args, "Cutting", kept, (0.0, 1.0)) {
         let _ = fs::remove_file(&out);
         return Err(e);

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Beep at each cut** in Options (off by default) inserts a short synthesized two-tone beep at every join where an ad was removed, including a cut at the start or the end of the episode. The tone matches SponsorBlock's skip notification; their sound file is not included.
+
 ## 0.1.2
 
 - Auto Opus stays at 96 kbps for stereo and 64 kbps for mono (instead of halving a second time).
