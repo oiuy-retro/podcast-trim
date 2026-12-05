@@ -13,8 +13,90 @@ fn num(x: f64) -> String {
     format!("{x:.3}")
 }
 
+/// One skip-notification beep, in seconds: two 100 ms tones.
+pub const SKIP_BEEP_SECS: f64 = 0.2;
+
+/// SponsorBlock plays its skip sound at `video.volume * 0.1`. The same
+/// linear gain is applied here so the beep stays quiet against the programme.
+pub const SKIP_BEEP_GAIN: f64 = 0.1;
+
+/// Measured from SponsorBlock's `public/icons/beep.oga` (decoded 24 kHz PCM).
+/// Two phase-0 sines, 100 ms each, with a shared linear decay from 0.8014
+/// to 0.29955: 1027.47 Hz then 685.76 Hz (a descending fifth). The Vorbis
+/// file decodes to 202.667 ms; the last 2.667 ms is codec padding and is
+/// not synthesised. The original file is not shipped.
+const BEEP_F1: f64 = 1027.47;
+const BEEP_F2: f64 = 685.76;
+const BEEP_AMP0: f64 = 0.8014;
+const BEEP_AMP1: f64 = 0.29955;
+const BEEP_TONE: f64 = 0.1;
+
+/// How many skip beeps a cut list produces: one at each join in the output,
+/// including a cut at the start or the end of the episode. Same 50 ms
+/// sliver rule as [`keep_segments`]. No cuts means no beeps.
+pub fn skip_beep_count(cuts: &[Cut], duration: f64) -> usize {
+    let keep = keep_segments(cuts, duration);
+    if keep.is_empty() {
+        return 0;
+    }
+    let mut n = keep.len() - 1;
+    if keep[0].start > 0.05 {
+        n += 1;
+    }
+    if duration - keep.last().map(|k| k.end).unwrap_or(duration) > 0.05 {
+        n += 1;
+    }
+    n
+}
+
+/// Length of the trimmed file, including skip beeps when they are on.
+pub fn output_duration(cuts: &[Cut], duration: f64, beep: bool) -> f64 {
+    let kept: f64 = keep_segments(cuts, duration)
+        .iter()
+        .map(|k| k.end - k.start)
+        .sum();
+    if beep {
+        kept + skip_beep_count(cuts, duration) as f64 * SKIP_BEEP_SECS
+    } else {
+        kept
+    }
+}
+
+/// An aevalsrc graph that synthesises one skip beep, already at 48 kHz and
+/// the output channel layout, at SponsorBlock's playback level.
+fn skip_beep_src(mono: bool) -> String {
+    let layout = if mono { "mono" } else { "stereo" };
+    // amp(t) = AMP0 + (AMP1-AMP0)*t/0.1 over each 100 ms tone, phase 0.
+    let expr = format!(
+        "if(lt(t,{tone}),({a0}+({a1}-{a0})*t/{tone})*sin(2*PI*{f1}*t),({a0}+({a1}-{a0})*(t-{tone})/{tone})*sin(2*PI*{f2}*(t-{tone})))",
+        tone = BEEP_TONE,
+        a0 = BEEP_AMP0,
+        a1 = BEEP_AMP1,
+        f1 = BEEP_F1,
+        f2 = BEEP_F2,
+    );
+    // Repeat the expression on both stereo channels. an aformat upmix from mono
+    // would apply a -3 dB pan law and make the beep quieter than intended.
+    let exprs = if mono {
+        expr
+    } else {
+        format!("{expr}|{expr}")
+    };
+    format!(
+        "aevalsrc=exprs='{exprs}':duration={dur}:sample_rate=48000:channel_layout={layout},aformat=sample_fmts=fltp:channel_layouts={layout},volume={gain}",
+        dur = SKIP_BEEP_SECS,
+        gain = SKIP_BEEP_GAIN,
+    )
+}
+
 /// ffmpeg args that keep everything except `cuts` (already validated) and
 /// encode Ogg Opus (`.opus`), which is efficient for speech.
+///
+/// When `beep` is set, a short synthesized skip tone (matching SponsorBlock's
+/// notification, not their file) is inserted at each cut join, including a
+/// cut at the start or the end of the episode. The kept audio and the beep
+/// are formatted to 48 kHz and the output channel layout so concat can
+/// join them. With no cuts, or with `beep` off, the filter is unchanged.
 pub fn cut_args(
     input: &Path,
     output: &Path,
@@ -22,20 +104,66 @@ pub fn cut_args(
     duration: f64,
     bitrate_k: u32,
     mono: bool,
+    beep: bool,
 ) -> Vec<String> {
     let keep = keep_segments(cuts, duration);
+    let n_beep = if beep {
+        skip_beep_count(cuts, duration)
+    } else {
+        0
+    };
     let mut filter = String::new();
-    for (i, k) in keep.iter().enumerate() {
-        filter.push_str(&format!(
-            "[0:a]atrim=start={}:end={},asetpts=PTS-STARTPTS[k{i}];",
-            num(k.start),
-            num(k.end)
-        ));
+    if n_beep == 0 {
+        for (i, k) in keep.iter().enumerate() {
+            filter.push_str(&format!(
+                "[0:a]atrim=start={}:end={},asetpts=PTS-STARTPTS[k{i}];",
+                num(k.start),
+                num(k.end)
+            ));
+        }
+        for i in 0..keep.len() {
+            filter.push_str(&format!("[k{i}]"));
+        }
+        filter.push_str(&format!("concat=n={}:v=0:a=1[out]", keep.len()));
+    } else {
+        let layout = if mono { "mono" } else { "stereo" };
+        filter.push_str(&skip_beep_src(mono));
+        if n_beep == 1 {
+            filter.push_str("[b0];");
+        } else {
+            filter.push_str(&format!(",asplit={n_beep}"));
+            for i in 0..n_beep {
+                filter.push_str(&format!("[b{i}]"));
+            }
+            filter.push(';');
+        }
+        for (i, k) in keep.iter().enumerate() {
+            filter.push_str(&format!(
+                "[0:a]atrim=start={}:end={},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts={layout}[k{i}];",
+                num(k.start),
+                num(k.end)
+            ));
+        }
+        let leading = keep[0].start > 0.05;
+        let trailing = duration - keep.last().map(|k| k.end).unwrap_or(duration) > 0.05;
+        let mut pieces = Vec::new();
+        let mut bi = 0;
+        if leading {
+            pieces.push(format!("[b{bi}]"));
+            bi += 1;
+        }
+        for i in 0..keep.len() {
+            pieces.push(format!("[k{i}]"));
+            let last = i + 1 == keep.len();
+            if !last || trailing {
+                pieces.push(format!("[b{bi}]"));
+                bi += 1;
+            }
+        }
+        debug_assert_eq!(bi, n_beep);
+        filter.push_str(&pieces.concat());
+        filter.push_str(&format!("concat=n={}:v=0:a=1[out]", pieces.len()));
     }
-    for i in 0..keep.len() {
-        filter.push_str(&format!("[k{i}]"));
-    }
-    filter.push_str(&format!("concat=n={}:v=0:a=1[out]", keep.len()));
     let mut args: Vec<String> = vec![
         "-hide_banner".into(),
         "-nostdin".into(),
@@ -218,6 +346,7 @@ mod tests {
             200.0,
             64,
             true,
+            false,
         );
         assert_eq!(a[4], "in file.mp3");
         let f = &a[6];
@@ -248,6 +377,7 @@ mod tests {
             10.0,
             96,
             false,
+            false,
         );
         assert!(a[6].ends_with("[k0]concat=n=1:v=0:a=1[out]"));
     }
@@ -265,6 +395,160 @@ mod tests {
                 .filter(|x| *x == "-i")
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn beep_count_and_duration() {
+        let mid = [Cut {
+            start: 10.0,
+            end: 20.0,
+        }];
+        assert_eq!(skip_beep_count(&mid, 60.0), 1);
+        assert_eq!(output_duration(&mid, 60.0, false), 50.0);
+        assert_eq!(output_duration(&mid, 60.0, true), 50.2);
+        let ends = [
+            Cut {
+                start: 0.0,
+                end: 10.0,
+            },
+            Cut {
+                start: 50.0,
+                end: 60.0,
+            },
+        ];
+        assert_eq!(skip_beep_count(&ends, 60.0), 2);
+        assert_eq!(output_duration(&ends, 60.0, true), 40.4);
+        let three = [
+            Cut {
+                start: 0.0,
+                end: 5.0,
+            },
+            Cut {
+                start: 20.0,
+                end: 25.0,
+            },
+            Cut {
+                start: 50.0,
+                end: 60.0,
+            },
+        ];
+        assert_eq!(skip_beep_count(&three, 60.0), 3);
+        assert_eq!(skip_beep_count(&[], 60.0), 0);
+        assert_eq!(output_duration(&[], 60.0, true), 60.0);
+    }
+
+    #[test]
+    fn cut_filter_inserts_beep_at_each_join() {
+        let a = cut_args(
+            &PathBuf::from("in.mp3"),
+            &PathBuf::from("out.opus"),
+            &[
+                Cut {
+                    start: 0.0,
+                    end: 30.0,
+                },
+                Cut {
+                    start: 100.0,
+                    end: 130.5,
+                },
+            ],
+            200.0,
+            64,
+            true,
+            true,
+        );
+        let f = &a[6];
+        assert!(f.starts_with("aevalsrc=exprs='"), "{f}");
+        assert!(f.contains("1027.47"), "{f}");
+        assert!(f.contains("685.76"), "{f}");
+        assert!(f.contains("volume=0.1"), "{f}");
+        assert!(f.contains("asplit=2[b0][b1];"), "{f}");
+        assert!(
+            f.contains("channel_layouts=mono[k0];") && f.contains("channel_layouts=mono[k1];"),
+            "{f}"
+        );
+        assert!(
+            f.ends_with("[b0][k0][b1][k1]concat=n=4:v=0:a=1[out]"),
+            "{f}"
+        );
+        // Mid-file cut only: one beep between the two kept segments, stereo.
+        let mid = cut_args(
+            &PathBuf::from("i"),
+            &PathBuf::from("o"),
+            &[Cut {
+                start: 10.0,
+                end: 20.0,
+            }],
+            60.0,
+            96,
+            false,
+            true,
+        );
+        let g = &mid[6];
+        assert!(g.contains("[b0];"), "{g}");
+        assert!(!g.contains("asplit"), "{g}");
+        assert!(g.contains("channel_layouts=stereo[k0];"), "{g}");
+        assert!(g.contains("channel_layouts=stereo[k1];"), "{g}");
+        assert!(g.ends_with("[k0][b0][k1]concat=n=3:v=0:a=1[out]"), "{g}");
+        // Beep off, even with cuts, keeps the old filter (no aevalsrc).
+        let off = cut_args(
+            &PathBuf::from("i"),
+            &PathBuf::from("o"),
+            &[Cut {
+                start: 10.0,
+                end: 20.0,
+            }],
+            60.0,
+            96,
+            false,
+            false,
+        );
+        assert!(!off[6].contains("aevalsrc"), "{}", off[6]);
+        assert!(
+            off[6].ends_with("[k0][k1]concat=n=2:v=0:a=1[out]"),
+            "{}",
+            off[6]
+        );
+        // No cuts: no beep even when the option is on.
+        let none = cut_args(
+            &PathBuf::from("i"),
+            &PathBuf::from("o"),
+            &[],
+            10.0,
+            96,
+            false,
+            true,
+        );
+        assert!(!none[6].contains("aevalsrc"), "{}", none[6]);
+        assert!(
+            none[6].ends_with("[k0]concat=n=1:v=0:a=1[out]"),
+            "{}",
+            none[6]
+        );
+        // Start and end cuts, no middle: beep, keep, beep.
+        let ends = cut_args(
+            &PathBuf::from("i"),
+            &PathBuf::from("o"),
+            &[
+                Cut {
+                    start: 0.0,
+                    end: 10.0,
+                },
+                Cut {
+                    start: 50.0,
+                    end: 60.0,
+                },
+            ],
+            60.0,
+            96,
+            true,
+            true,
+        );
+        assert!(
+            ends[6].ends_with("[b0][k0][b1]concat=n=3:v=0:a=1[out]"),
+            "{}",
+            ends[6]
         );
     }
 

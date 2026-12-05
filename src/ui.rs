@@ -98,6 +98,8 @@ const B_REFRESH_MORE: i32 = 220;
 const B_AUTOQ: i32 = 221;
 /// "Queue N NEW" in the Episode header; blank while nothing NEW is waiting.
 const B_QNEW: i32 = 222;
+/// Options check box for Settings.beep_on_cut.
+const B_BEEP: i32 = 223;
 
 const REFRESH_MENU: [&str; 2] = ["Check for new", "Check for new + queue NEW"];
 /// Right-click on the show list.
@@ -148,6 +150,8 @@ struct Ui {
     token_on: bool,
     /// Options check box state for `[episodes] queue-after-refresh`.
     autoq_on: bool,
+    /// Options check box state for skip beeps at each cut.
+    beep_on: bool,
     channels: store::Channels,
     models: Vec<String>,
     model: String,
@@ -496,6 +500,7 @@ pub fn run() -> i32 {
     let models = tools::model_names(&conf, &tools::exe_dir());
     let saved = WinState::from_conf(&conf);
     let autoq_on = conf.queue_after_refresh();
+    let beep_on = settings.beep_on_cut;
     let queue_preview = match std::env::var("PODCAST_TRIM_QUEUE_PREVIEW") {
         Ok(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true"),
         Err(_) => false,
@@ -621,6 +626,7 @@ pub fn run() -> i32 {
             queue_preview,
             token_on,
             autoq_on,
+            beep_on,
             channels,
             models,
             model,
@@ -1429,6 +1435,7 @@ fn build_controls(instance: HINSTANCE) {
             set_text(h, &v.to_string());
         }
         child(ui, instance, ui.hwnd, w!("BUTTON"), "Queue NEW after Check for new", BTN, B_AUTOQ, o, (668, 170, 208, 20));
+        child(ui, instance, ui.hwnd, w!("BUTTON"), "Beep at each cut", BTN, B_BEEP, o, (668, 194, 208, 20));
         ui.anchor = FIXED;
     });
     set_page(PAGE_MAIN);
@@ -1899,6 +1906,10 @@ fn update_buttons() {
         en(B_REFRESH_MORE, idle && !ui.show_ids.is_empty());
         if let Some(h) = ui.ctl.get(&B_AUTOQ) {
             SetWindowLongPtrW(*h, GWLP_USERDATA, ui.autoq_on as isize);
+            let _ = InvalidateRect(*h, None, false);
+        }
+        if let Some(h) = ui.ctl.get(&B_BEEP) {
+            SetWindowLongPtrW(*h, GWLP_USERDATA, ui.beep_on as isize);
             let _ = InvalidateRect(*h, None, false);
         }
         en(B_PROCESS, selected_eligible || (idle && pending > 0));
@@ -2695,6 +2706,7 @@ fn on_command(id: i32, code: u32) {
                             ep.record.duration,
                             pipeline::target(&settings, &ep).kbps,
                             pipeline::target(&settings, &ep).mono,
+                            settings.beep_on_cut,
                         );
                         let mut t = String::new();
                         if redirected {
@@ -2905,6 +2917,10 @@ fn on_command(id: i32, code: u32) {
             with(|ui| ui.autoq_on = !ui.autoq_on);
             update_buttons();
         }
+        B_BEEP => {
+            with(|ui| ui.beep_on = !ui.beep_on);
+            update_buttons();
+        }
         B_REFRESH_MORE => unsafe {
             // Opens upward from Check for new, so the feed link row stays visible.
             if let Some(h) = with(|ui| ui.ctl[&B_REFRESH]) {
@@ -2943,6 +2959,7 @@ fn on_command(id: i32, code: u32) {
                 };
                 s.export_dir = String::new();
                 s.require_token = ui.token_on;
+                s.beep_on_cut = ui.beep_on;
                 let restart = old_bind != (s.bind.clone(), s.port);
                 let keep_new = get_text(ui.ctl[&OPT_NEW_ON_ADD]);
                 let bulk = get_text(ui.ctl[&OPT_BULK_SIZE]);
@@ -3129,10 +3146,10 @@ unsafe fn paint(hwnd: HWND) {
             text(dc, s, &mut r, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
         }
         if ui.page == PAGE_OPT {
-            let mut r = sr(ui, 668 + cw - WIN_W, 200, 208, 190);
+            let mut r = sr(ui, 668 + cw - WIN_W, 222, 208, 168);
             text(
                 dc,
-                "NEW on add: how many of a new show's newest episodes are listed as NEW; older ones are listed as OLD. Bulk prompt size: the most episodes in one bulk AI prompt (1 to 20). Queue NEW after Check for new: NEW episodes go into the queue after each check. All three are also in configuration.conf.",
+                "NEW on add: how many of a new show's newest episodes are listed as NEW; older ones are listed as OLD. Bulk prompt size: the most episodes in one bulk AI prompt (1 to 20). Queue NEW after Check for new: NEW episodes go into the queue after each check. Those three are also in configuration.conf. Beep at each cut: a short tone at every join where an ad was removed (off by default, saved in settings.json).",
                 &mut r,
                 DIM,
                 DT_LEFT | windows::Win32::Graphics::Gdi::DT_WORDBREAK,
@@ -3554,7 +3571,7 @@ unsafe fn draw_button(dis: &DRAWITEMSTRUCT) {
             SelectObject(dc, o);
             let _ = DeleteObject(p);
         }
-        B_TOKEN | B_AUTOQ => {
+        B_TOKEN | B_AUTOQ | B_BEEP => {
             let on = GetWindowLongPtrW(dis.hwndItem, GWLP_USERDATA) != 0;
             let s = scale(13, d);
             let bx = RECT {
