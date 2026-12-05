@@ -11,7 +11,7 @@ use podcast_trim::queue::{self, JobId, Queue};
 use podcast_trim::server::{self, Shared, SharedRef};
 use podcast_trim::store::{self, load_json_report, save_json, Library, Paths, Settings, State};
 use podcast_trim::winstate::{self, WinState};
-use podcast_trim::{artwork, cutlist, ffargs, prompt, refresh, rss, seen, tools, transcript};
+use podcast_trim::{artwork, cutlist, ffargs, prompt, refresh, rss, seen, silence, tools, transcript};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
@@ -24,7 +24,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
     FillRect, GetDC, GetDeviceCaps, InvalidateRect, LineTo, MoveToEx, RedrawWindow, ReleaseDC,
-    SelectObject, SetBkColor, SetBkMode, SetTextColor, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, UpdateWindow, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE,
     DT_VCENTER, HBRUSH, HDC, HFONT, LOGPIXELSX, PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_ERASE,
     RDW_INVALIDATE, TRANSPARENT,
 };
@@ -100,6 +101,8 @@ const B_AUTOQ: i32 = 221;
 const B_QNEW: i32 = 222;
 /// Options check box for Settings.beep_on_cut.
 const B_BEEP: i32 = 223;
+/// Options check box for Settings.trim_silence.
+const B_SILENCE: i32 = 224;
 
 const REFRESH_MENU: [&str; 2] = ["Check for new", "Check for new + queue NEW"];
 /// Right-click on the show list.
@@ -152,6 +155,8 @@ struct Ui {
     autoq_on: bool,
     /// Options check box state for skip beeps at each cut.
     beep_on: bool,
+    /// Options check box state for Settings.trim_silence.
+    trim_on: bool,
     channels: store::Channels,
     models: Vec<String>,
     model: String,
@@ -415,6 +420,52 @@ impl Env for SysEnv {
     }
 }
 
+/// Extend AI cuts with silences found on the original audio, if the
+/// Options box is checked. Failures leave the AI ranges alone.
+fn refine_cuts(
+    ui: &Ui,
+    settings: &Settings,
+    paths: &Paths,
+    show: u32,
+    ep: &store::Episode,
+    cuts: Vec<Cut>,
+) -> (Vec<Cut>, Option<String>) {
+    if !settings.trim_silence {
+        return (cuts, None);
+    }
+    let file = paths.original(show, ep);
+    if !file.is_file() {
+        return (
+            cuts,
+            Some("Silence was not trimmed: the original file is missing.".into()),
+        );
+    }
+    status(ui, "Detecting silence...");
+    unsafe {
+        if let Some(h) = ui.ctl.get(&ID_STATUS) {
+            let _ = UpdateWindow(*h);
+        }
+        let _ = UpdateWindow(ui.hwnd);
+    }
+    match silence::refine(&SysEnv, &settings.ffmpeg, &file, ep.record.duration, cuts.clone())
+    {
+        Ok(out) => {
+            let note = if silence::changed(&cuts, &out) {
+                Some("Silence after cuts and at the start/end was also removed.".into())
+            } else {
+                None
+            };
+            (out, note)
+        }
+        Err(e) => (
+            cuts,
+            Some(format!(
+                "Silence was not trimmed ({e}). The AI ranges were kept."
+            )),
+        ),
+    }
+}
+
 /// whisper.cpp progress lines are not useful in an error message.
 fn whisper_noise(l: &str) -> Option<f64> {
     podcast_trim::progress::whisper_percent(l)
@@ -501,6 +552,7 @@ pub fn run() -> i32 {
     let saved = WinState::from_conf(&conf);
     let autoq_on = conf.queue_after_refresh();
     let beep_on = settings.beep_on_cut;
+    let trim_on = settings.trim_silence;
     let queue_preview = match std::env::var("PODCAST_TRIM_QUEUE_PREVIEW") {
         Ok(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true"),
         Err(_) => false,
@@ -627,6 +679,7 @@ pub fn run() -> i32 {
             token_on,
             autoq_on,
             beep_on,
+            trim_on,
             channels,
             models,
             model,
@@ -1436,6 +1489,7 @@ fn build_controls(instance: HINSTANCE) {
         }
         child(ui, instance, ui.hwnd, w!("BUTTON"), "Queue NEW after Check for new", BTN, B_AUTOQ, o, (668, 170, 208, 20));
         child(ui, instance, ui.hwnd, w!("BUTTON"), "Beep at each cut", BTN, B_BEEP, o, (668, 194, 208, 20));
+        child(ui, instance, ui.hwnd, w!("BUTTON"), "Trim silence after cuts and at start/end", BTN, B_SILENCE, o, (220, 392, 480, 20));
         ui.anchor = FIXED;
     });
     set_page(PAGE_MAIN);
@@ -1910,6 +1964,10 @@ fn update_buttons() {
         }
         if let Some(h) = ui.ctl.get(&B_BEEP) {
             SetWindowLongPtrW(*h, GWLP_USERDATA, ui.beep_on as isize);
+            let _ = InvalidateRect(*h, None, false);
+        }
+        if let Some(h) = ui.ctl.get(&B_SILENCE) {
+            SetWindowLongPtrW(*h, GWLP_USERDATA, ui.trim_on as isize);
             let _ = InvalidateRect(*h, None, false);
         }
         en(B_PROCESS, selected_eligible || (idle && pending > 0));
@@ -2670,12 +2728,44 @@ fn on_command(id: i32, code: u32) {
                 let sections = cutlist::parse_sections(&reply).map(|s| s.len()).unwrap_or(0);
                 if sections > 1 {
                     let res = pipeline::check_bulk(&sh.lib, &reply);
+                    let settings = sh.settings.clone();
+                    let paths = Paths::new(sh.paths.root.clone());
+                    let eps: Vec<Option<store::Episode>> = match &res {
+                        Ok(list) => list
+                            .iter()
+                            .map(|b| {
+                                sh.lib
+                                    .show(b.show)
+                                    .and_then(|s| s.episodes.iter().find(|e| e.guid == b.guid))
+                                    .cloned()
+                            })
+                            .collect(),
+                        Err(_) => Vec::new(),
+                    };
                     drop(sh);
                     ui.pending = None;
                     match res {
-                        Ok(list) => {
+                        Ok(mut list) => {
+                            let mut notes = 0usize;
+                            for (b, ep) in list.iter_mut().zip(eps) {
+                                let Some(ep) = ep else { continue };
+                                let (cuts, note) = refine_cuts(ui, &settings, &paths, b.show, &ep, std::mem::take(&mut b.cuts));
+                                b.cuts = cuts;
+                                if note.as_deref()
+                                    == Some("Silence after cuts and at the start/end was also removed.")
+                                {
+                                    notes += 1;
+                                }
+                            }
                             set_text(ui.ctl[&ID_VIEW], &bulk_summary(&list));
-                            status(ui, &format!("Cut lists for {} checked. Review them in Details.", store::plural(list.len(), "episode")));
+                            let mut st = format!(
+                                "Cut lists for {} checked. Review them in Details.",
+                                store::plural(list.len(), "episode")
+                            );
+                            if notes > 0 {
+                                st.push_str(" Silence after cuts and at the start/end was also removed.");
+                            }
+                            status(ui, &st);
                             BULK.with(|b| *b.borrow_mut() = list);
                         }
                         Err(e) => status(ui, &format!("The reply was not accepted: {e}")),
@@ -2699,10 +2789,12 @@ fn on_command(id: i32, code: u32) {
                         let for_line = format!("Cuts are for: {} - {}", b.show_title, b.title);
                         let paths = Paths::new(sh.paths.root.clone());
                         let settings = sh.settings.clone();
+                        drop(sh);
+                        let (cuts, note) = refine_cuts(ui, &settings, &paths, b.show, &ep, b.cuts);
                         let args = ffargs::cut_args(
                             &paths.original(b.show, &ep),
                             &paths.cleaned(b.show, &ep),
-                            &b.cuts,
+                            &cuts,
                             ep.record.duration,
                             pipeline::target(&settings, &ep).kbps,
                             pipeline::target(&settings, &ep).mono,
@@ -2715,10 +2807,10 @@ fn on_command(id: i32, code: u32) {
                         }
                         t.push_str(&format!(
                             "{} cut(s), {} removed:\n",
-                            b.cuts.len(),
-                            format_time(removed_seconds(&b.cuts))
+                            cuts.len(),
+                            format_time(removed_seconds(&cuts))
                         ));
-                        for c in &b.cuts {
+                        for c in &cuts {
                             t.push_str(&format!(
                                 "  {} - {}  ({})\n",
                                 format_time(c.start),
@@ -2728,15 +2820,24 @@ fn on_command(id: i32, code: u32) {
                             append_cut_words(&mut t, &ep.record.transcript, c.start, c.end);
                             t.push('\n');
                         }
+                        if let Some(n) = &note {
+                            t.push('\n');
+                            t.push_str(n);
+                            t.push('\n');
+                        }
                         t.push_str("\nffmpeg command the app will run:\n");
                         t.push_str(&ffargs::display("ffmpeg.exe", &args));
                         t.push_str("\n\nPress Approve and cut to go ahead.");
-                        let st = if redirected {
+                        let mut st = if redirected {
                             format!("{for_line}. Review the cut list in Details.")
                         } else {
                             "Cut list checked. Review it in Details.".into()
                         };
-                        ui.pending = Some((b.show, b.guid.clone(), b.cuts.clone()));
+                        if let Some(n) = note {
+                            st.push(' ');
+                            st.push_str(&n);
+                        }
+                        ui.pending = Some((b.show, b.guid.clone(), cuts));
                         set_text(ui.ctl[&ID_VIEW], &t);
                         status(ui, &st);
                         Some((b.show, b.guid, t, st, redirected))
@@ -2921,6 +3022,10 @@ fn on_command(id: i32, code: u32) {
             with(|ui| ui.beep_on = !ui.beep_on);
             update_buttons();
         }
+        B_SILENCE => {
+            with(|ui| ui.trim_on = !ui.trim_on);
+            update_buttons();
+        }
         B_REFRESH_MORE => unsafe {
             // Opens upward from Check for new, so the feed link row stays visible.
             if let Some(h) = with(|ui| ui.ctl[&B_REFRESH]) {
@@ -2960,6 +3065,7 @@ fn on_command(id: i32, code: u32) {
                 s.export_dir = String::new();
                 s.require_token = ui.token_on;
                 s.beep_on_cut = ui.beep_on;
+                s.trim_silence = ui.trim_on;
                 let restart = old_bind != (s.bind.clone(), s.port);
                 let keep_new = get_text(ui.ctl[&OPT_NEW_ON_ADD]);
                 let bulk = get_text(ui.ctl[&OPT_BULK_SIZE]);
@@ -3149,12 +3255,12 @@ unsafe fn paint(hwnd: HWND) {
             let mut r = sr(ui, 668 + cw - WIN_W, 222, 208, 168);
             text(
                 dc,
-                "NEW on add: how many of a new show's newest episodes are listed as NEW; older ones are listed as OLD. Bulk prompt size: the most episodes in one bulk AI prompt (1 to 20). Queue NEW after Check for new: NEW episodes go into the queue after each check. Those three are also in configuration.conf. Beep at each cut: a short tone at every join where an ad was removed (off by default, saved in settings.json).",
+                "NEW on add: how many of a new show's newest episodes are listed as NEW; older ones are listed as OLD. Bulk prompt size: the most episodes in one bulk AI prompt (1 to 20). Queue NEW after Check for new: NEW episodes go into the queue after each check. Those three are also in configuration.conf. Beep at each cut: a short tone at every join where an ad was removed (off by default, saved in settings.json). Trim silence after cuts and at start/end: long quiet stretches right after a cut, and dead air at the start or end, are removed too (on by default, saved in settings.json), leaving a short pause.",
                 &mut r,
                 DIM,
                 DT_LEFT | windows::Win32::Graphics::Gdi::DT_WORDBREAK,
             );
-            let mut r = sr(ui, 28, 404, cw - 60, 110);
+            let mut r = sr(ui, 28, 420, cw - 60, 94);
             let note = format!(
                 "Note: ffmpeg.exe, ffprobe.exe, whisper-cli.exe (with its DLLs beside it) and ggml-*.bin models are found next to Podcast Trim.exe, in a folder inside it, or on PATH. configuration.conf next to the exe can point to them anywhere else.\nThe feed server is listening on {}. Use 0.0.0.0 to reach it from your phone on the same network, or 127.0.0.1 for this PC only. Address and port changes need a restart.\nPC address for phone: leave it blank to use this PC's detected address ({}). Opus bitrate: Auto follows each episode's source and stays at or above 96 kbps stereo or 64 kbps mono, or enter a number from 6 to 256.",
                 ui.server_addr,
@@ -3571,7 +3677,7 @@ unsafe fn draw_button(dis: &DRAWITEMSTRUCT) {
             SelectObject(dc, o);
             let _ = DeleteObject(p);
         }
-        B_TOKEN | B_AUTOQ | B_BEEP => {
+        B_TOKEN | B_AUTOQ | B_BEEP | B_SILENCE => {
             let on = GetWindowLongPtrW(dis.hwndItem, GWLP_USERDATA) != 0;
             let s = scale(13, d);
             let bx = RECT {

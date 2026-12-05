@@ -14,6 +14,7 @@ pub mod refresh;
 pub mod rss;
 pub mod seen;
 pub mod server;
+pub mod silence;
 pub mod store;
 pub mod tools;
 pub mod transcript;
