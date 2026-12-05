@@ -269,7 +269,8 @@ pub fn check_one(lib: &Library, reply: &str) -> Result<BulkCut, String> {
         ));
     }
     let mut list = check_bulk(lib, reply)?;
-    list.pop().ok_or_else(|| "the reply was not accepted".into())
+    list.pop()
+        .ok_or_else(|| "the reply was not accepted".into())
 }
 
 /// Check a reply covering several episodes. Every hash must belong to a
@@ -668,17 +669,24 @@ mod tests {
     fn reply_hash_must_match() {
         let ep = transcribed("a", &"1a2b3c4d5e6f".repeat(5), 300.0);
         let ok = check_reply(&ep, "hash: 1a2b3c4d5e6f\n00:00:10.000-00:00:20.000").unwrap();
-        assert_eq!(ok, vec![Cut { start: 10.0, end: 20.0 }]);
-        assert!(check_reply(&ep, "hash: 1a2b3c4d5e6f\nNONE").unwrap().is_empty());
+        assert_eq!(ok, vec![Cut::ad(10.0, 20.0)]);
+        assert!(check_reply(&ep, "hash: 1a2b3c4d5e6f\nNONE")
+            .unwrap()
+            .is_empty());
         let e = check_reply(&ep, "00:00:10.000-00:00:20.000").unwrap_err();
         assert!(e.contains("no hash line"), "{e}");
         let e = check_reply(&ep, "hash: ffffffffffff\n00:00:10.000-00:00:20.000").unwrap_err();
-        assert!(e.contains("does not match this episode's hash 1a2b3c4d5e6f"), "{e}");
+        assert!(
+            e.contains("does not match this episode's hash 1a2b3c4d5e6f"),
+            "{e}"
+        );
         let e = check_reply(&ep, "hash: 1a2b3c4d5e6f\nNONE\nhash: ffffffffffff\nNONE").unwrap_err();
         assert!(e.contains("2 hash lines"), "{e}");
         let mut no_hash = ep.clone();
         no_hash.record.sha256.clear();
-        assert!(check_reply(&no_hash, "hash: 1a2b3c4d5e6f\nNONE").unwrap_err().contains("no audio hash"));
+        assert!(check_reply(&no_hash, "hash: 1a2b3c4d5e6f\nNONE")
+            .unwrap_err()
+            .contains("no audio hash"));
     }
 
     #[test]
@@ -691,10 +699,15 @@ mod tests {
         // Hash of the episode that would be selected.
         let got = check_one(&lib, "hash: aaaaaaaaaaaa\n00:00:10.000-00:00:20.000").unwrap();
         assert_eq!(
-            (got.show, got.guid.as_str(), got.title.as_str(), got.show_title.as_str()),
+            (
+                got.show,
+                got.guid.as_str(),
+                got.title.as_str(),
+                got.show_title.as_str()
+            ),
             (a, "sel", "Ep sel", "Show A")
         );
-        assert_eq!(got.cuts, vec![Cut { start: 10.0, end: 20.0 }]);
+        assert_eq!(got.cuts, vec![Cut::ad(10.0, 20.0)]);
         // Hash of a different transcribed episode, not the selected one.
         let got = check_one(&lib, "hash: bbbbbbbbbbbb\n00:00:01.000-00:00:02.000").unwrap();
         assert_eq!(
@@ -729,7 +742,9 @@ mod tests {
                      hash: bbbbbbbbbbbb\n00:05:00.000-00:06:00.000\n00:01:00.000-00:02:00.000\n";
         let got = check_bulk(&lib, reply).unwrap();
         assert_eq!(
-            got.iter().map(|c| (c.show, c.guid.as_str(), c.cuts.len())).collect::<Vec<_>>(),
+            got.iter()
+                .map(|c| (c.show, c.guid.as_str(), c.cuts.len()))
+                .collect::<Vec<_>>(),
             [(b, "b1", 1), (a, "a1", 0), (a, "a2", 2)]
         );
         // Sorted for cutting.
@@ -808,7 +823,15 @@ mod tests {
         assert_eq!(show.episodes[0].image_url, "http://x/2.jpg");
         // The existing episode got its artwork; nothing else about it changed.
         let one = &show.episodes[1];
-        assert_eq!((one.guid.as_str(), one.image_url.as_str(), one.state, one.cleaned_bytes), ("1", "http://x/1.jpg", State::Ready, 5));
+        assert_eq!(
+            (
+                one.guid.as_str(),
+                one.image_url.as_str(),
+                one.state,
+                one.cleaned_bytes
+            ),
+            ("1", "http://x/1.jpg", State::Ready, 5)
+        );
         // A changed image is followed; one that is gone from the feed is kept.
         feed.image_url = String::new();
         feed.items[1].image_url = "http://x/1b.jpg".into();

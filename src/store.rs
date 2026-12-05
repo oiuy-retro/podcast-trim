@@ -39,6 +39,14 @@ pub struct Settings {
     /// Insert a short skip beep at each cut join (off by default).
     #[serde(default)]
     pub beep_on_cut: bool,
+    /// Trim long silences right after ad cuts, and dead air at the start and
+    /// end of the episode (on by default).
+    #[serde(default = "default_true")]
+    pub trim_silence: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +99,7 @@ impl Default for Settings {
             mono: false,
             export_dir: String::new(),
             beep_on_cut: false,
+            trim_silence: true,
         }
     }
 }
@@ -348,9 +357,7 @@ pub fn load_json<T: for<'a> Deserialize<'a> + Default>(path: &Path) -> T {
 /// Load JSON, or `T::default()` if the file is missing or not valid JSON.
 /// An unreadable existing file is copied to `{name}.bad` (or `{name}.bad.N`)
 /// so the original bytes are kept. The warning is meant for the status line.
-pub fn load_json_report<T: for<'a> Deserialize<'a> + Default>(
-    path: &Path,
-) -> (T, Option<String>) {
+pub fn load_json_report<T: for<'a> Deserialize<'a> + Default>(path: &Path) -> (T, Option<String>) {
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(_) => return (T::default(), None),
@@ -465,7 +472,16 @@ mod tests {
         let back: Library = load_json(&p);
         assert_eq!(back.show(2).unwrap().title, "B");
         let s: Settings = serde_json::from_str("{\"port\":1}").unwrap();
-        assert_eq!((s.port, s.bitrate_k, s.channels, s.beep_on_cut), (1, 0, Channels::Auto, false));
+        assert_eq!(
+            (
+                s.port,
+                s.bitrate_k,
+                s.channels,
+                s.beep_on_cut,
+                s.trim_silence
+            ),
+            (1, 0, Channels::Auto, false, true)
+        );
         let old: Settings = serde_json::from_str(r#"{"mono": true}"#).unwrap();
         assert_eq!(old.migrate().channels, Channels::Mono);
         let text = serde_json::to_string(&Settings::default()).unwrap();
@@ -490,7 +506,10 @@ mod tests {
         fs::write(&p, b"{also bad").unwrap();
         let (_, warn2) = load_json_report::<Library>(&p);
         assert!(warn2.unwrap().contains("library.json.bad.2"));
-        assert_eq!(fs::read(dir.join("library.json.bad.2")).unwrap(), b"{also bad");
+        assert_eq!(
+            fs::read(dir.join("library.json.bad.2")).unwrap(),
+            b"{also bad"
+        );
         assert_eq!(fs::read(&bak).unwrap(), b"{not json");
         fs::remove_dir_all(&dir).unwrap();
     }

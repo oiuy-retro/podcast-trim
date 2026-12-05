@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Beep at each cut** in Options (off by default) inserts a short synthesized two-tone beep at every join where an ad was removed, including a cut at the start or the end of the episode. The tone matches SponsorBlock's skip notification; their sound file is not included.
+- **Trim silence after cuts and at start/end** in Options (on by default, saved in `settings.json`) also removes long quiet stretches (about 1.5 seconds or more, below about -50 dB) that sit right after an ad cut, and dead air at the start or end of the episode, leaving a short natural pause (about 0.3 seconds). Mid-conversation pauses that are not next to a cut are left alone. The AI prompt asks for the same ranges from transcript gaps; Check cuts then confirms them on the real audio with ffmpeg `silencedetect`. Beeps still play only at ad-cut joins: a cut that grew to include silence gets one beep, and start or end dead-air trims alone get none.
 
 ## 0.1.2
 

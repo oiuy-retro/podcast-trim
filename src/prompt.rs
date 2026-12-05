@@ -14,7 +14,7 @@ An ad break often holds several ads back to back, so keep going until the \
 show itself resumes. Do not mark the show's own content, \
 intro music, or outro as an ad unless it contains an ad. Start each range \
 at the first line of the ad and end it at the last line of the ad, using the \
-timestamps from the transcript.";
+timestamps from the transcript. Also include, as extra ranges in the same format, long silences of more than about one to two seconds that come right after an ad you marked, and any dead air at the very start or the very end of the episode. Use the gaps between transcript timestamps to find them. Do not mark ordinary pauses in the middle of conversation.";
 
 pub const TEMPLATE: &str = "\
 You are helping me remove advertising from a podcast episode.
@@ -115,26 +115,55 @@ mod tests {
 
     #[test]
     fn fills() {
-        let p = build("S", "T", "01:00:00.000", "0123456789ab", "[00:00:00.000-00:00:01.000] hi\n");
+        let p = build(
+            "S",
+            "T",
+            "01:00:00.000",
+            "0123456789ab",
+            "[00:00:00.000-00:00:01.000] hi\n",
+        );
         assert!(p.contains("\"T\" from the show \"S\""));
         assert!(p.ends_with("hi\n"));
         assert!(!p.contains('{'));
         assert!(p.contains("several ads back to back"));
+        assert!(p.contains("long silences of more than about one to two seconds"));
+        assert!(p.contains("dead air at the very start or the very end"));
         assert!(p.contains("Do not write notes"));
         assert!(p.contains("The first line must be exactly:\nhash: 0123456789ab\n"));
         // The example reply parses, but with a placeholder hash, so an AI
         // that copies it is caught by Check cuts.
-        let ex = p.split("hash is 0123456789ab:\n").nth(1).unwrap().split("\n\n").next().unwrap();
+        let ex = p
+            .split("hash is 0123456789ab:\n")
+            .nth(1)
+            .unwrap()
+            .split("\n\n")
+            .next()
+            .unwrap();
         assert_eq!(parse_sections(ex).unwrap()[0].hash, "0123456789ab");
         let p2 = build("S", "T", "01:00:00.000", "ffffffffffff", "");
-        assert!(p2.contains("exactly:\nhash: ffffffffffff\n") && p2.matches("ffffffffffff").count() == 2);
+        assert!(
+            p2.contains("exactly:\nhash: ffffffffffff\n")
+                && p2.matches("ffffffffffff").count() == 2
+        );
     }
 
     #[test]
     fn bulk() {
         let items = [
-            Item { show: "S", title: "One", duration: "00:10:00.000".into(), hash: "aaaaaaaaaaaa", transcript: "[00:00:00.000-00:00:01.000] one\n" },
-            Item { show: "S", title: "Two", duration: "00:20:00.000".into(), hash: "bbbbbbbbbbbb", transcript: "[00:00:00.000-00:00:01.000] two" },
+            Item {
+                show: "S",
+                title: "One",
+                duration: "00:10:00.000".into(),
+                hash: "aaaaaaaaaaaa",
+                transcript: "[00:00:00.000-00:00:01.000] one\n",
+            },
+            Item {
+                show: "S",
+                title: "Two",
+                duration: "00:20:00.000".into(),
+                hash: "bbbbbbbbbbbb",
+                transcript: "[00:00:00.000-00:00:01.000] two",
+            },
         ];
         let p = build_bulk(&items);
         assert!(p.starts_with("You are helping me remove advertising from 2 podcast episodes."));
@@ -142,7 +171,13 @@ mod tests {
         assert!(p.contains("\n==========\nhash: aaaaaaaaaaaa\nEpisode: \"One\"\n"));
         assert!(p.contains("\n==========\nhash: bbbbbbbbbbbb\nEpisode: \"Two\"\n"));
         assert!(p.ends_with("two\n"));
-        let ex = p.split("given below):\n").nth(1).unwrap().split("Do not").next().unwrap();
+        let ex = p
+            .split("given below):\n")
+            .nth(1)
+            .unwrap()
+            .split("Do not")
+            .next()
+            .unwrap();
         let s = parse_sections(ex).unwrap();
         assert_eq!((s[0].hash.as_str(), s[0].cuts.len()), ("0123456789ab", 2));
         assert_eq!((s[1].hash.as_str(), s[1].cuts.len()), ("ba9876543210", 0));

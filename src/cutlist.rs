@@ -18,11 +18,45 @@
 
 use serde::{Deserialize, Serialize};
 
+fn default_is_ad() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cut {
     /// Seconds from the start of the original episode.
     pub start: f64,
     pub end: f64,
+    /// False for a leading or trailing dead-air trim that is not an ad.
+    /// Missing in older library.json, read as true so existing cut lists
+    /// keep their previous skip-beep behaviour.
+    #[serde(default = "default_is_ad")]
+    #[serde(skip_serializing_if = "is_true")]
+    pub is_ad: bool,
+}
+
+impl Cut {
+    /// An advertisement (or an ad range already extended by silence).
+    pub fn ad(start: f64, end: f64) -> Self {
+        Self {
+            start,
+            end,
+            is_ad: true,
+        }
+    }
+
+    /// Leading or trailing dead air, not an ad; no skip beep on its own.
+    pub fn dead_air(start: f64, end: f64) -> Self {
+        Self {
+            start,
+            end,
+            is_ad: false,
+        }
+    }
 }
 
 /// Parse `HH:MM:SS.mmm`, `MM:SS.mmm`, or `SS.mmm` into seconds.
@@ -102,12 +136,7 @@ pub fn parse_reply(reply: &str) -> Result<Vec<Cut>, String> {
         return parsed
             .ads
             .iter()
-            .map(|c| {
-                Ok(Cut {
-                    start: json_time(&c.start)?,
-                    end: json_time(&c.end)?,
-                })
-            })
+            .map(|c| Ok(Cut::ad(json_time(&c.start)?, json_time(&c.end)?)))
             .collect();
     }
     // Plain lines. Chatter before the list is skipped; once ranges begin,
@@ -143,7 +172,7 @@ pub fn parse_reply(reply: &str) -> Result<Vec<Cut>, String> {
         if end <= start {
             return Err(format!("line {}: end must be after start", n + 1));
         }
-        cuts.push(Cut { start, end });
+        cuts.push(Cut::ad(start, end));
     }
     if cuts.is_empty() && !none {
         return Err("no ad ranges found (reply NONE if there are no ads)".into());
@@ -167,7 +196,10 @@ pub fn hash_line(line: &str) -> Option<String> {
         .trim()
         .trim_start_matches(['#', '>', '-', '*', '`', ' ', '\t'])
         .trim();
-    let rest = t.get(..4).filter(|p| p.eq_ignore_ascii_case("hash")).map(|_| &t[4..])?;
+    let rest = t
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("hash"))
+        .map(|_| &t[4..])?;
     let rest = rest.trim_start_matches(['*', '`', ' ']);
     let rest = rest.strip_prefix([':', '='])?;
     let v: String = rest
@@ -270,18 +302,12 @@ pub fn keep_segments(cuts: &[Cut], duration: f64) -> Vec<Cut> {
     let mut pos = 0.0;
     for c in cuts {
         if c.start - pos > 0.05 {
-            keep.push(Cut {
-                start: pos,
-                end: c.start,
-            });
+            keep.push(Cut::ad(pos, c.start));
         }
         pos = pos.max(c.end);
     }
     if duration - pos > 0.05 {
-        keep.push(Cut {
-            start: pos,
-            end: duration,
-        });
+        keep.push(Cut::ad(pos, duration));
     }
     keep
 }
@@ -311,19 +337,7 @@ mod tests {
     fn lines_format() {
         let r = "```\n00:00:00.000-00:00:30.000\n# mid-roll\n00:10:00.000 - 00:11:30.500\n```";
         let c = parse_reply(r).unwrap();
-        assert_eq!(
-            c,
-            vec![
-                Cut {
-                    start: 0.0,
-                    end: 30.0
-                },
-                Cut {
-                    start: 600.0,
-                    end: 690.5
-                }
-            ]
-        );
+        assert_eq!(c, vec![Cut::ad(0.0, 30.0), Cut::ad(600.0, 690.5)]);
         assert!(parse_reply("NONE").unwrap().is_empty());
         assert_eq!(
             parse_reply("00:00:01.000 --> 00:00:02.000").unwrap().len(),
@@ -344,7 +358,9 @@ mod tests {
         assert_eq!(c.len(), 3);
         assert_eq!(c[2].end, 3032.04);
         assert!(parse_reply("Ads:\n00:00:01-00:00:02\n00:99:00-00:99:10").is_err());
-        assert!(parse_reply("00:00:05-00:00:02").unwrap_err().starts_with("line 1"));
+        assert!(parse_reply("00:00:05-00:00:02")
+            .unwrap_err()
+            .starts_with("line 1"));
         assert!(parse_reply("I could not find anything.").is_err());
         assert!(parse_reply("Sure.\nNONE").unwrap().is_empty());
     }
@@ -353,80 +369,20 @@ mod tests {
     fn json_format() {
         let r = r#"{"ads":[{"start":"00:01:00.000","end":"00:02:00.000"},{"start":5,"end":9.5}]}"#;
         let c = parse_reply(r).unwrap();
-        assert_eq!(
-            c[1],
-            Cut {
-                start: 5.0,
-                end: 9.5
-            }
-        );
+        assert_eq!(c[1], Cut::ad(5.0, 9.5));
         assert!(parse_reply(r#"{"ads":[{"start":true,"end":1}]}"#).is_err());
     }
 
     #[test]
     fn validation() {
-        let v = validate(
-            vec![
-                Cut {
-                    start: 100.0,
-                    end: 120.0,
-                },
-                Cut {
-                    start: 10.0,
-                    end: 20.0,
-                },
-            ],
-            300.0,
-        )
-        .unwrap();
+        let v = validate(vec![Cut::ad(100.0, 120.0), Cut::ad(10.0, 20.0)], 300.0).unwrap();
         assert_eq!(v[0].start, 10.0);
-        assert!(validate(
-            vec![Cut {
-                start: 10.0,
-                end: 5.0
-            }],
-            300.0
-        )
-        .is_err());
-        assert!(validate(
-            vec![Cut {
-                start: 10.0,
-                end: 400.0
-            }],
-            300.0
-        )
-        .is_err());
-        assert!(validate(
-            vec![
-                Cut {
-                    start: 10.0,
-                    end: 50.0
-                },
-                Cut {
-                    start: 40.0,
-                    end: 60.0
-                }
-            ],
-            300.0
-        )
-        .is_err());
-        assert!(validate(
-            vec![Cut {
-                start: 0.0,
-                end: 300.0
-            }],
-            300.0
-        )
-        .is_err());
+        assert!(validate(vec![Cut::ad(10.0, 5.0)], 300.0).is_err());
+        assert!(validate(vec![Cut::ad(10.0, 400.0)], 300.0).is_err());
+        assert!(validate(vec![Cut::ad(10.0, 50.0), Cut::ad(40.0, 60.0)], 300.0).is_err());
+        assert!(validate(vec![Cut::ad(0.0, 300.0)], 300.0).is_err());
         // slight overshoot is clamped
-        let v = validate(
-            vec![Cut {
-                start: 290.0,
-                end: 300.3,
-            }],
-            300.0,
-        )
-        .unwrap();
+        let v = validate(vec![Cut::ad(290.0, 300.3)], 300.0).unwrap();
         assert_eq!(v[0].end, 300.0);
     }
 
@@ -451,7 +407,7 @@ mod tests {
         let s = parse_sections("Sure!\nhash: aaaaaaaaaaaa\n00:00:01.000-00:00:02.000\n").unwrap();
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].hash, "aaaaaaaaaaaa");
-        assert_eq!(s[0].cuts, vec![Cut { start: 1.0, end: 2.0 }]);
+        assert_eq!(s[0].cuts, vec![Cut::ad(1.0, 2.0)]);
         let s = parse_sections("```\nhash: aaaaaaaaaaaa\nNONE\n```").unwrap();
         assert!(s[0].cuts.is_empty());
         // Missing hash line.
@@ -484,47 +440,18 @@ mod tests {
         );
         assert_eq!(s[0].cuts.len(), 2);
         assert!(s[1].cuts.is_empty());
-        assert_eq!(s[2].cuts, vec![Cut { start: 60.0, end: 120.0 }]);
+        assert_eq!(s[2].cuts, vec![Cut::ad(60.0, 120.0)]);
         let e = parse_sections("hash: aaaaaaaaaaaa\nNONE\nhash: AAAAAAAAAAAA\nNONE").unwrap_err();
         assert!(e.contains("twice"), "{e}");
-        let e = parse_sections("hash: aaaaaaaaaaaa\nNONE\nhash: bbbbbbbbbbbb\n00:00:05-00:00:01").unwrap_err();
+        let e = parse_sections("hash: aaaaaaaaaaaa\nNONE\nhash: bbbbbbbbbbbb\n00:00:05-00:00:01")
+            .unwrap_err();
         assert!(e.starts_with("hash bbbbbbbbbbbb: line 1"), "{e}");
     }
 
     #[test]
     fn keep() {
-        let k = keep_segments(
-            &[
-                Cut {
-                    start: 0.0,
-                    end: 30.0,
-                },
-                Cut {
-                    start: 100.0,
-                    end: 130.0,
-                },
-            ],
-            200.0,
-        );
-        assert_eq!(
-            k,
-            vec![
-                Cut {
-                    start: 30.0,
-                    end: 100.0
-                },
-                Cut {
-                    start: 130.0,
-                    end: 200.0
-                }
-            ]
-        );
-        assert_eq!(
-            removed_seconds(&[Cut {
-                start: 0.0,
-                end: 30.0
-            }]),
-            30.0
-        );
+        let k = keep_segments(&[Cut::ad(0.0, 30.0), Cut::ad(100.0, 130.0)], 200.0);
+        assert_eq!(k, vec![Cut::ad(30.0, 100.0), Cut::ad(130.0, 200.0)]);
+        assert_eq!(removed_seconds(&[Cut::ad(0.0, 30.0)]), 30.0);
     }
 }

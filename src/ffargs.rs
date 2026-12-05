@@ -31,19 +31,31 @@ const BEEP_AMP0: f64 = 0.8014;
 const BEEP_AMP1: f64 = 0.29955;
 const BEEP_TONE: f64 = 0.1;
 
-/// How many skip beeps a cut list produces: one at each join in the output,
-/// including a cut at the start or the end of the episode. Same 50 ms
-/// sliver rule as [`keep_segments`]. No cuts means no beeps.
+/// How many skip beeps a cut list produces: one at each join in the output
+/// whose removed interval overlaps an ad cut. Same 50 ms sliver rule as
+/// [`keep_segments`]. Dead-air-only trims do not get a beep. No cuts means
+/// no beeps.
+fn removed_is_ad(cuts: &[Cut], start: f64, end: f64) -> bool {
+    cuts.iter()
+        .any(|c| c.is_ad && c.start < end && c.end > start)
+}
+
 pub fn skip_beep_count(cuts: &[Cut], duration: f64) -> usize {
     let keep = keep_segments(cuts, duration);
     if keep.is_empty() {
         return 0;
     }
-    let mut n = keep.len() - 1;
-    if keep[0].start > 0.05 {
+    let mut n = 0;
+    if keep[0].start > 0.05 && removed_is_ad(cuts, 0.0, keep[0].start) {
         n += 1;
     }
-    if duration - keep.last().map(|k| k.end).unwrap_or(duration) > 0.05 {
+    for w in keep.windows(2) {
+        if removed_is_ad(cuts, w[0].end, w[1].start) {
+            n += 1;
+        }
+    }
+    let last = keep.last().map(|k| k.end).unwrap_or(duration);
+    if duration - last > 0.05 && removed_is_ad(cuts, last, duration) {
         n += 1;
     }
     n
@@ -77,11 +89,7 @@ fn skip_beep_src(mono: bool) -> String {
     );
     // Repeat the expression on both stereo channels. an aformat upmix from mono
     // would apply a -3 dB pan law and make the beep quieter than intended.
-    let exprs = if mono {
-        expr
-    } else {
-        format!("{expr}|{expr}")
-    };
+    let exprs = if mono { expr } else { format!("{expr}|{expr}") };
     format!(
         "aevalsrc=exprs='{exprs}':duration={dur}:sample_rate=48000:channel_layout={layout},aformat=sample_fmts=fltp:channel_layouts={layout},volume={gain}",
         dur = SKIP_BEEP_SECS,
@@ -333,16 +341,7 @@ mod tests {
         let a = cut_args(
             &PathBuf::from("in file.mp3"),
             &PathBuf::from("out.opus"),
-            &[
-                Cut {
-                    start: 0.0,
-                    end: 30.0,
-                },
-                Cut {
-                    start: 100.0,
-                    end: 130.5,
-                },
-            ],
+            &[Cut::ad(0.0, 30.0), Cut::ad(100.0, 130.5)],
             200.0,
             64,
             true,
@@ -400,42 +399,32 @@ mod tests {
 
     #[test]
     fn beep_count_and_duration() {
-        let mid = [Cut {
-            start: 10.0,
-            end: 20.0,
-        }];
+        let mid = [Cut::ad(10.0, 20.0)];
         assert_eq!(skip_beep_count(&mid, 60.0), 1);
         assert_eq!(output_duration(&mid, 60.0, false), 50.0);
         assert_eq!(output_duration(&mid, 60.0, true), 50.2);
-        let ends = [
-            Cut {
-                start: 0.0,
-                end: 10.0,
-            },
-            Cut {
-                start: 50.0,
-                end: 60.0,
-            },
-        ];
+        let ends = [Cut::ad(0.0, 10.0), Cut::ad(50.0, 60.0)];
         assert_eq!(skip_beep_count(&ends, 60.0), 2);
         assert_eq!(output_duration(&ends, 60.0, true), 40.4);
-        let three = [
-            Cut {
-                start: 0.0,
-                end: 5.0,
-            },
-            Cut {
-                start: 20.0,
-                end: 25.0,
-            },
-            Cut {
-                start: 50.0,
-                end: 60.0,
-            },
-        ];
+        let three = [Cut::ad(0.0, 5.0), Cut::ad(20.0, 25.0), Cut::ad(50.0, 60.0)];
         assert_eq!(skip_beep_count(&three, 60.0), 3);
         assert_eq!(skip_beep_count(&[], 60.0), 0);
         assert_eq!(output_duration(&[], 60.0, true), 60.0);
+    }
+
+    #[test]
+    fn beep_skips_dead_air_only_joins() {
+        let leading = [Cut::dead_air(0.0, 3.7)];
+        assert_eq!(skip_beep_count(&leading, 60.0), 0);
+        assert_eq!(output_duration(&leading, 60.0, true), 56.3);
+        let ends = [Cut::dead_air(0.0, 3.7), Cut::dead_air(55.3, 60.0)];
+        assert_eq!(skip_beep_count(&ends, 60.0), 0);
+        let ad_and_air = [Cut::dead_air(0.0, 3.7), Cut::ad(10.0, 20.0)];
+        assert_eq!(skip_beep_count(&ad_and_air, 60.0), 1);
+        // An ad extended by following silence is still one beep.
+        assert_eq!(skip_beep_count(&[Cut::ad(10.0, 23.7)], 60.0), 1);
+        // A starting ad (possibly including leading silence) still beeps once.
+        assert_eq!(skip_beep_count(&[Cut::ad(0.0, 20.0)], 60.0), 1);
     }
 
     #[test]
@@ -443,16 +432,7 @@ mod tests {
         let a = cut_args(
             &PathBuf::from("in.mp3"),
             &PathBuf::from("out.opus"),
-            &[
-                Cut {
-                    start: 0.0,
-                    end: 30.0,
-                },
-                Cut {
-                    start: 100.0,
-                    end: 130.5,
-                },
-            ],
+            &[Cut::ad(0.0, 30.0), Cut::ad(100.0, 130.5)],
             200.0,
             64,
             true,
@@ -476,10 +456,7 @@ mod tests {
         let mid = cut_args(
             &PathBuf::from("i"),
             &PathBuf::from("o"),
-            &[Cut {
-                start: 10.0,
-                end: 20.0,
-            }],
+            &[Cut::ad(10.0, 20.0)],
             60.0,
             96,
             false,
@@ -495,10 +472,7 @@ mod tests {
         let off = cut_args(
             &PathBuf::from("i"),
             &PathBuf::from("o"),
-            &[Cut {
-                start: 10.0,
-                end: 20.0,
-            }],
+            &[Cut::ad(10.0, 20.0)],
             60.0,
             96,
             false,
@@ -530,16 +504,7 @@ mod tests {
         let ends = cut_args(
             &PathBuf::from("i"),
             &PathBuf::from("o"),
-            &[
-                Cut {
-                    start: 0.0,
-                    end: 10.0,
-                },
-                Cut {
-                    start: 50.0,
-                    end: 60.0,
-                },
-            ],
+            &[Cut::ad(0.0, 10.0), Cut::ad(50.0, 60.0)],
             60.0,
             96,
             true,
