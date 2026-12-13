@@ -14,7 +14,7 @@ An ad break often holds several ads back to back, so keep going until the \
 show itself resumes. Do not mark the show's own content, \
 intro music, or outro as an ad unless it contains an ad. Start each range \
 at the first line of the ad and end it at the last line of the ad, using the \
-timestamps from the transcript. Also include, as extra ranges in the same format, long silences of more than about one to two seconds that come right after an ad you marked, and any dead air at the very start or the very end of the episode. Use the gaps between transcript timestamps to find them. Do not mark ordinary pauses in the middle of conversation.";
+timestamps from the transcript. Also include, as extra ranges in the same format, long silences of more than about one to two seconds that come right after an ad you marked, and any dead air at the very start or the very end of the episode. Use the gaps between transcript timestamps to find them. Do not mark ordinary pauses in the middle of conversation. Some ads are inserted dynamically and may be in another language: if the speech suddenly switches to another language, or the transcript shows [SPEAKING SPANISH] or a similar note, that part is almost certainly an ad, so mark it as one.";
 
 pub const TEMPLATE: &str = "\
 You are helping me remove advertising from a podcast episode.
@@ -128,6 +128,9 @@ mod tests {
         assert!(p.contains("several ads back to back"));
         assert!(p.contains("long silences of more than about one to two seconds"));
         assert!(p.contains("dead air at the very start or the very end"));
+        assert!(p.contains("suddenly switches to another language"));
+        assert!(p.contains("almost certainly an ad"));
+        assert!(p.contains("[SPEAKING SPANISH]"));
         assert!(p.contains("Do not write notes"));
         assert!(p.contains("The first line must be exactly:\nhash: 0123456789ab\n"));
         // The example reply parses, but with a placeholder hash, so an AI

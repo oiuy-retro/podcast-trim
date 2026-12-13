@@ -94,19 +94,32 @@ pub fn download(
 }
 
 fn fetch(url: &str, sink: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
-    fetch_sized(url, &mut |chunk, _| sink(chunk))
+    fetch_logged(
+        url,
+        &mut |chunk, _| sink(chunk),
+        "feed or artwork request user agent",
+    )
 }
 
 type Sink<'a> = dyn FnMut(&[u8], Option<u64>) -> Result<(), String> + 'a;
 
 fn fetch_sized(url: &str, sink: &mut Sink) -> Result<(), String> {
-    let parts = split_url(url).ok_or_else(|| format!("Not an http(s) link: {url}"))?;
-    unsafe { fetch_parts(&parts, sink) }
+    fetch_logged(url, sink, "episode download user agent")
 }
 
-unsafe fn fetch_parts(parts: &Parts, sink: &mut Sink) -> Result<(), String> {
+fn fetch_logged(url: &str, sink: &mut Sink, log_step: &str) -> Result<(), String> {
+    let parts = split_url(url).ok_or_else(|| format!("Not an http(s) link: {url}"))?;
+    unsafe { fetch_parts(&parts, sink, log_step) }
+}
+
+unsafe fn fetch_parts(parts: &Parts, sink: &mut Sink, log_step: &str) -> Result<(), String> {
+    // One podcast-app user agent for this whole session, so redirects (which
+    // WinHTTP follows itself) carry the same one. Only the family is logged.
+    let agent = podcast_trim::useragent::pick();
+    podcast_trim::crash::trace_detail(log_step, agent.family);
+    let agent_w = wide(agent.value);
     let session = WinHttpOpen(
-        w!("Podcast Trim"),
+        PCWSTR(agent_w.as_ptr()),
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         None,
         None,
