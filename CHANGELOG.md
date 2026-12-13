@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4
 
 - Each episode download now picks a user agent at random from a pool of current podcast-app user agents (AntennaPod, Apple Podcasts, Pocket Casts, Overcast, Podcast Addict, CastBox) and keeps it for that whole download, including redirects. Feed and artwork requests also pick one at random. Before, every request identified itself as `Podcast Trim`. The trace log records only which app was picked.
 - whisper.cpp now always runs with automatic language detection (`-l auto`) and never translates, so ads in another language are transcribed as spoken. The Language setting no longer forces a language.
