@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Each episode download now picks a user agent at random from a pool of current podcast-app user agents (AntennaPod, Apple Podcasts, Pocket Casts, Overcast, Podcast Addict, CastBox) and keeps it for that whole download, including redirects. Feed and artwork requests also pick one at random. Before, every request identified itself as `Podcast Trim`. The trace log records only which app was picked.
+- whisper.cpp now always runs with automatic language detection (`-l auto`) and never translates, so ads in another language are transcribed as spoken. The Language setting no longer forces a language.
+- The AI prompt says that a sudden switch to another language, or a note such as [SPEAKING SPANISH] in the transcript, is almost certainly a dynamically inserted ad.
+
 ## 0.1.3
 
 - **Beep at each cut** in Options (off by default) inserts a short synthesized two-tone beep at every join where an ad was removed, including a cut at the start or the end of the episode. The tone matches SponsorBlock's skip notification; their sound file is not included.

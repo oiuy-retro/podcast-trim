@@ -18,4 +18,5 @@ pub mod silence;
 pub mod store;
 pub mod tools;
 pub mod transcript;
+pub mod useragent;
 pub mod winstate;

@@ -288,6 +288,14 @@ pub fn probe_args(input: &Path) -> Vec<String> {
 }
 
 /// whisper.cpp CLI: writes `<out_base>.srt`.
+///
+/// Always `-l auto`, so whisper.cpp detects the spoken language instead of
+/// assuming the Language setting (which defaults to `en`), and never
+/// `--translate`, so speech in another language is written as spoken. A
+/// sudden switch to another language is how a dynamically inserted foreign
+/// ad shows up in the transcript. `language` is kept for the caller's
+/// settings but no longer forces a language. English-only `.en` models
+/// ignore the language option.
 pub fn whisper_args(
     model: &Path,
     wav: &Path,
@@ -295,6 +303,7 @@ pub fn whisper_args(
     threads: u32,
     language: &str,
 ) -> Vec<String> {
+    let _ = language;
     vec![
         "-m".into(),
         s(model),
@@ -303,11 +312,7 @@ pub fn whisper_args(
         "-t".into(),
         threads.max(1).to_string(),
         "-l".into(),
-        if language.trim().is_empty() {
-            "auto".into()
-        } else {
-            language.trim().into()
-        },
+        "auto".into(),
         "-pp".into(),
         "-osrt".into(),
         "-of".into(),
@@ -531,5 +536,24 @@ mod tests {
             ["-m", "m.bin", "-f", "a.wav", "-t", "1", "-l", "auto", "-pp", "-osrt", "-of", "a"]
         );
         assert!(display("ffmpeg", &["-i".into(), "a b".into()]).ends_with("\"a b\""));
+    }
+
+    #[test]
+    fn whisper_always_auto_detects_and_never_translates() {
+        for lang in ["", "en", "EN", "es", " auto "] {
+            let a = whisper_args(
+                &PathBuf::from("m.bin"),
+                &PathBuf::from("a.wav"),
+                &PathBuf::from("a"),
+                4,
+                lang,
+            );
+            let i = a.iter().position(|x| x == "-l").expect("-l");
+            assert_eq!(a[i + 1], "auto", "{lang}");
+            assert!(
+                !a.iter().any(|x| x == "-tr" || x == "--translate"),
+                "{lang}"
+            );
+        }
     }
 }
