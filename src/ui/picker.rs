@@ -283,7 +283,8 @@ unsafe fn copy(hwnd: HWND) {
                 transcript: &e.record.transcript,
             });
         }
-        (items.len(), prompt::build_bulk(&items))
+        let rules = prompt::effective_rules(sh.settings.ai_prompt.as_deref());
+        (items.len(), prompt::build_bulk(&rules, &items))
     });
     let Some((n, text)) = text else { return };
     let ok = n > 0 && copy_to_clipboard(hwnd, &text);

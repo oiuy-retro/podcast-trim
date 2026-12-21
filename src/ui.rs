@@ -112,6 +112,10 @@ const QUEUE_MENU_W: i32 = 190;
 /// Options rows for the NEW rule and the bulk prompt size (configuration.conf).
 const OPT_NEW_ON_ADD: i32 = 320;
 const OPT_BULK_SIZE: i32 = 321;
+/// Options multiline edit with the AI prompt instructions.
+const ID_PROMPT: i32 = 322;
+/// Options button that puts the built-in AI prompt instructions back.
+const B_PROMPT_DEFAULT: i32 = 225;
 
 /// Right-click menu on the episode list, in order.
 const SEEN_MENU: [&str; 4] = [
@@ -1417,7 +1421,7 @@ fn build_controls(instance: HINSTANCE) {
             BTN,
             B_MODEL,
             o,
-            (220, 72, 420, 22),
+            (220, 72, 330, 22),
         );
         let vals = [
             s.threads.to_string(),
@@ -1433,7 +1437,7 @@ fn build_controls(instance: HINSTANCE) {
             export_dir,
         ];
         for (i, v) in vals.iter().enumerate() {
-            let y = 72 + (i as i32 + 1) * 32;
+            let y = 72 + (i as i32 + 1) * 26;
             label(ui, OPTION_LABELS[i], o, 28, y + 4, 180);
             let h = field(
                 ui,
@@ -1441,7 +1445,7 @@ fn build_controls(instance: HINSTANCE) {
                 EDIT,
                 OPT_BASE + i as i32,
                 o,
-                (220, y, 420, 22),
+                (220, y, 330, 22),
             );
             set_text(h, v);
         }
@@ -1454,9 +1458,9 @@ fn build_controls(instance: HINSTANCE) {
             BTN,
             B_TOKEN,
             o,
-            (220, 368, 200, 20),
+            (220, 332, 200, 20),
         );
-        label(ui, "Channels", o, 28, 332, 180);
+        label(ui, "Channels", o, 28, 306, 180);
         child(
             ui,
             instance,
@@ -1466,7 +1470,7 @@ fn build_controls(instance: HINSTANCE) {
             BTN,
             B_CHANNELS,
             o,
-            (220, 328, 420, 22),
+            (220, 302, 330, 22),
         );
         ui.anchor = Anchor(1.0, 1.0, 0.0, 0.0);
         button(ui, instance, "Save", B_SAVE, o, 796, 72, 80);
@@ -1482,14 +1486,31 @@ fn build_controls(instance: HINSTANCE) {
         .into_iter()
         .enumerate()
         {
-            let y = 104 + i as i32 * 32;
-            label(ui, text, o, 668, y + 4, 140);
+            let y = 104 + i as i32 * 26;
+            label(ui, text, o, 566, y + 4, 140);
             let h = field(ui, instance, EDIT, id, o, (816, y, 60, 22));
             set_text(h, &v.to_string());
         }
-        child(ui, instance, ui.hwnd, w!("BUTTON"), "Queue NEW after Check for new", BTN, B_AUTOQ, o, (668, 170, 208, 20));
-        child(ui, instance, ui.hwnd, w!("BUTTON"), "Beep at each cut", BTN, B_BEEP, o, (668, 194, 208, 20));
-        child(ui, instance, ui.hwnd, w!("BUTTON"), "Trim silence after cuts and at start/end", BTN, B_SILENCE, o, (220, 392, 480, 20));
+        child(ui, instance, ui.hwnd, w!("BUTTON"), "Queue NEW after Check for new", BTN, B_AUTOQ, o, (566, 156, 310, 20));
+        child(ui, instance, ui.hwnd, w!("BUTTON"), "Beep at each cut", BTN, B_BEEP, o, (566, 178, 310, 20));
+        child(ui, instance, ui.hwnd, w!("BUTTON"), "Trim silence after cuts and at start/end", BTN, B_SILENCE, o, (220, 354, 330, 20));
+        // AI prompt instructions: editable, saved in settings.json, and put
+        // back with Revert to default. The box grows with the window.
+        ui.anchor = FIXED;
+        label(
+            ui,
+            "AI prompt (instructions given to the AI; the episode details, reply format and transcript are added automatically)",
+            o,
+            28,
+            384,
+            700,
+        );
+        ui.anchor = Anchor(1.0, 1.0, 0.0, 0.0);
+        button(ui, instance, "Revert to default", B_PROMPT_DEFAULT, o, 736, 378, 140);
+        ui.anchor = Anchor(0.0, 1.0, 0.0, 1.0);
+        boxed(ui, instance, e, MEMO, ID_PROMPT, o, None, (28, 402, 848, 78));
+        let rules = prompt::effective_rules(s.ai_prompt.as_deref());
+        set_text(ui.ctl[&ID_PROMPT], &prompt::to_edit_newlines(&rules));
         ui.anchor = FIXED;
     });
     set_page(PAGE_MAIN);
@@ -2695,7 +2716,9 @@ fn on_command(id: i32, code: u32) {
                 let sh = ui.shared.lock().unwrap();
                 let s = show.and_then(|s| sh.lib.show(s))?;
                 let e = s.episodes.iter().find(|e| Some(&e.guid) == guid.as_ref())?;
+                let rules = prompt::effective_rules(sh.settings.ai_prompt.as_deref());
                 Some(prompt::build(
+                    &rules,
                     &s.title,
                     &e.title,
                     &format_time(e.record.duration),
@@ -3026,6 +3049,25 @@ fn on_command(id: i32, code: u32) {
             with(|ui| ui.trim_on = !ui.trim_on);
             update_buttons();
         }
+        B_PROMPT_DEFAULT => {
+            // Puts the built-in instructions back in the box and saves that,
+            // leaving other unsaved Options edits alone.
+            with(|ui| {
+                set_text(ui.ctl[&ID_PROMPT], &prompt::to_edit_newlines(prompt::DEFAULT_RULES));
+                let r = {
+                    let mut sh = ui.shared.lock().unwrap();
+                    sh.settings.ai_prompt = None;
+                    save_json(&sh.paths.settings(), &sh.settings)
+                };
+                status(
+                    ui,
+                    &match r {
+                        Ok(()) => "AI prompt reverted to the default and saved.".to_string(),
+                        Err(e) => format!("Error: {e}"),
+                    },
+                );
+            });
+        }
         B_REFRESH_MORE => unsafe {
             // Opens upward from Check for new, so the feed link row stays visible.
             if let Some(h) = with(|ui| ui.ctl[&B_REFRESH]) {
@@ -3066,6 +3108,7 @@ fn on_command(id: i32, code: u32) {
                 s.require_token = ui.token_on;
                 s.beep_on_cut = ui.beep_on;
                 s.trim_silence = ui.trim_on;
+                s.ai_prompt = prompt::custom_to_store(&get_text(ui.ctl[&ID_PROMPT]));
                 let restart = old_bind != (s.bind.clone(), s.port);
                 let keep_new = get_text(ui.ctl[&OPT_NEW_ON_ADD]);
                 let bulk = get_text(ui.ctl[&OPT_BULK_SIZE]);
@@ -3087,6 +3130,9 @@ fn on_command(id: i32, code: u32) {
                 let (keep_now, bulk_now) = (sh.conf.new_on_add(), sh.conf.bulk_size());
                 drop(sh);
                 set_text(ui.ctl[&OPT_NEW_ON_ADD], &keep_now.to_string());
+                // A blank box was saved as the default; show the default again.
+                let rules = prompt::effective_rules(ui.shared.lock().unwrap().settings.ai_prompt.as_deref());
+                set_text(ui.ctl[&ID_PROMPT], &prompt::to_edit_newlines(&rules));
                 set_text(ui.ctl[&OPT_BULK_SIZE], &bulk_now.to_string());
                 let r = match (r, keep_new, bulk) {
                     (Err(e), ..) => Err(e),
@@ -3100,6 +3146,9 @@ fn on_command(id: i32, code: u32) {
                         (Err(e), _) if e.starts_with("NEW") || e.starts_with("Bulk") => format!("Options saved, except: {e}"),
                         (Err(e), _) => format!("Error: {e}"),
                         (Ok(()), true) => "Options saved. Restart Podcast Trim to use the new listen address or port.".into(),
+                        (Ok(()), false) if ui.shared.lock().unwrap().settings.ai_prompt.is_some() => {
+                            "Options saved, with your custom AI prompt.".into()
+                        }
                         (Ok(()), false) => "Options saved.".into(),
                     },
                 );
@@ -3252,17 +3301,17 @@ unsafe fn paint(hwnd: HWND) {
             text(dc, s, &mut r, TEXT, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
         }
         if ui.page == PAGE_OPT {
-            let mut r = sr(ui, 668 + cw - WIN_W, 222, 208, 168);
+            let mut r = sr(ui, 566 + cw - WIN_W, 202, 310, 174);
             text(
                 dc,
-                "NEW on add: how many of a new show's newest episodes are listed as NEW; older ones are listed as OLD. Bulk prompt size: the most episodes in one bulk AI prompt (1 to 20). Queue NEW after Check for new: NEW episodes go into the queue after each check. Those three are also in configuration.conf. Beep at each cut: a short tone at every join where an ad was removed (off by default, saved in settings.json). Trim silence after cuts and at start/end: long quiet stretches right after a cut, and dead air at the start or end, are removed too (on by default, saved in settings.json), leaving a short pause.",
+                "NEW on add: how many of a new show's newest episodes are listed as NEW; older ones are listed as OLD. Bulk prompt size: the most episodes in one bulk AI prompt (1 to 20). Queue NEW after Check for new: NEW episodes go into the queue after each check. Those three are also in configuration.conf. Beep at each cut: a short tone at every ad join (off by default). Trim silence: long quiet stretches right after a cut, and dead air at the start or end, are removed too (on by default). Both are saved in settings.json.",
                 &mut r,
                 DIM,
                 DT_LEFT | windows::Win32::Graphics::Gdi::DT_WORDBREAK,
             );
-            let mut r = sr(ui, 28, 420, cw - 60, 94);
+            let mut r = sr(ui, 28, 484 + ch - WIN_H, cw - 56, 30);
             let note = format!(
-                "Note: ffmpeg.exe, ffprobe.exe, whisper-cli.exe (with its DLLs beside it) and ggml-*.bin models are found next to Podcast Trim.exe, in a folder inside it, or on PATH. configuration.conf next to the exe can point to them anywhere else.\nThe feed server is listening on {}. Use 0.0.0.0 to reach it from your phone on the same network, or 127.0.0.1 for this PC only. Address and port changes need a restart.\nPC address for phone: leave it blank to use this PC's detected address ({}). Opus bitrate: Auto follows each episode's source and stays at or above 96 kbps stereo or 64 kbps mono, or enter a number from 6 to 256.",
+                "Note: helper programs and ggml models are found next to Podcast Trim.exe, in a folder inside it, or on PATH; configuration.conf can point elsewhere. Feed server: {} (0.0.0.0 reaches your phone; changes need a restart). PC address for phone: blank uses {}. Opus bitrate: Auto, or 6 to 256.",
                 ui.server_addr,
                 ui.lan.map(|i| i.to_string()).unwrap_or_else(|| "none found".into())
             );
