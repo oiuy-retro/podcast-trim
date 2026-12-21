@@ -43,6 +43,10 @@ pub struct Settings {
     /// end of the episode (on by default).
     #[serde(default = "default_true")]
     pub trim_silence: bool,
+    /// Custom AI prompt instructions edited in Options; None = built-in
+    /// default (see prompt::DEFAULT_RULES).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_prompt: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -100,6 +104,7 @@ impl Default for Settings {
             export_dir: String::new(),
             beep_on_cut: false,
             trim_silence: true,
+            ai_prompt: None,
         }
     }
 }
@@ -541,5 +546,46 @@ mod tests {
         let back: Library = serde_json::from_str(&serde_json::to_string(&lib).unwrap()).unwrap();
         assert_eq!(back.shows[0].image_url, "http://x/s.jpg");
         assert_eq!(back.shows[0].episodes[0].image_url, "http://x/e.jpg");
+    }
+
+    #[test]
+    fn custom_prompt_persists_and_defaults_when_absent() {
+        use crate::prompt;
+        // Old settings files have no custom prompt.
+        let old: Settings = serde_json::from_str(r#"{"port":1}"#).unwrap();
+        assert_eq!(old.ai_prompt, None);
+        assert_eq!(
+            prompt::effective_rules(old.ai_prompt.as_deref()),
+            prompt::DEFAULT_RULES
+        );
+        assert!(!serde_json::to_string(&Settings::default())
+            .unwrap()
+            .contains("ai_prompt"));
+
+        let dir = std::env::temp_dir().join(format!("pt-prompt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let p = dir.join("settings.json");
+        let s = Settings {
+            ai_prompt: prompt::custom_to_store("Custom rules\r\nsecond line"),
+            ..Settings::default()
+        };
+        save_json(&p, &s).unwrap();
+        let back: Settings = load_json(&p);
+        assert_eq!(back.ai_prompt.as_deref(), Some("Custom rules\nsecond line"));
+        assert_eq!(
+            prompt::effective_rules(back.ai_prompt.as_deref()),
+            "Custom rules\nsecond line"
+        );
+        // Revert to default: nothing stored, default used again.
+        let mut s = back;
+        s.ai_prompt = None;
+        save_json(&p, &s).unwrap();
+        let back: Settings = load_json(&p);
+        assert_eq!(back.ai_prompt, None);
+        assert_eq!(
+            prompt::effective_rules(back.ai_prompt.as_deref()),
+            prompt::DEFAULT_RULES
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
