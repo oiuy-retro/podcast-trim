@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- The default AI prompt now starts each ad range right after the last non-ad word before the ad, instead of at the first word of the ad. It tells the AI to use the end timestamp of that last non-ad word's transcript line and add a tiny buffer of 0.2 seconds so the word is not clipped. If the ad starts at the very beginning of the episode, the range starts at 00:00:00.000.
+- The AI prompt instructions are shown in a scrollable box on the Options tab and can be edited there. **Save** stores the edited text in `settings.json`. **Revert to default** puts the built-in instructions back and saves that. A blank box, or text equal to the default, uses the built-in default. The episode details, reply format and transcript are still added automatically, for single and bulk prompts. To make room, the Options rows are spaced a little closer and the note at the bottom is shorter.
+
 ## 0.1.4
 
 - Each episode download now picks a user agent at random from a pool of current podcast-app user agents (AntennaPod, Apple Podcasts, Pocket Casts, Overcast, Podcast Addict, CastBox) and keeps it for that whole download, including redirects. Feed and artwork requests also pick one at random. Before, every request identified itself as `Podcast Trim`. The trace log records only which app was picked.
